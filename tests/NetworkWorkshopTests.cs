@@ -188,26 +188,15 @@ public sealed class NetworkWorkshopTests : IDisposable
     /// 客人打出去、正常部署、进战场。
     /// </para>
     /// <para>
-    /// **走不通的（v4 已知缺口，明确钉在这里）**：自建词条的**效果**在服务端不执行——
-    /// 生成的效果 csx 调的是宿主运行时 <c>Kards.Ui.OrcBridge.DesktopNativeRuntime</c>，
-    /// 而引擎的服务端 csx 沙箱只引用 <c>Orc</c>/<c>Orc.Game</c>（<c>CSharpScriptSecurityOptions.DefaultAllowedAssemblies</c>），
-    /// 服务端进程里也没有宿主程序集。所以词条打标在、卡面在、数值在，**效果不跑**：
-    /// 部署后是印刷值 2/3，不是 +2+2 之后的 4/5。
-    /// </para>
-    /// <para>
-    /// 修法（不是开关，是改写生成器）：把 <c>DesktopNativeCodegen</c> 的输出改成**引擎原生 csx**
-    /// （<c>EffectRuntime</c> ＋ <c>EffectSelector</c> ＋ <c>view.Unit</c> 那一套，见引擎样例
-    /// <c>samples/card-pack-demo/effects-v4/demo.rally.component.json</c>），服务端就无需宿主程序集。
-    /// 改完这条用例必须红——那时候把断言改成 4/5。
-    /// </para>
-    /// <para>
-    /// 单机（宿主求值器）下同一张卡的效果是**真的会跑**的，覆盖在 <c>DiyCardTests</c>／
-    /// <c>DiyMechanismExecutionTests</c>：那条路径走 <c>MatchOptions.ScriptEvaluator</c>，宿主运行时在场。
+    /// **两种词条现在都能在外部服务端触发（2026-12-10）**：
+    /// ① 显式 ProgramJson：客户端写进服务端认的 <c>keywords.json</c>，引擎建局前注册；
+    /// ② 中文文本词条：客户端 <c>TextKeywordProgram</c> 把结构化图转成引擎原生 program，
+    /// 与 ① 共用注册链。两者都部署 +2+2 → 4/5，无需宿主程序集参与执行。
     /// </para>
     /// </summary>
     [Theory]
     [InlineData(false, false)] [InlineData(true, false)]
-    public async Task AuthoredCardReachesBothPlayersAndIsPlayableButTheKeywordEffectDoesNotRunOnTheServer(bool program, bool inProcess)
+    public async Task AuthoredCardReachesBothPlayersAndKeywordEffectRunsOnExternalServer(bool program, bool inProcess)
     {
         var library = new DiyWorkshopLibrary(Path.Combine(_root, "words.json"));
         var keyword = new DiyKeywordDraft { Name = "联机成长", EffectText = "部署：获得 +2+2。",
@@ -239,8 +228,8 @@ public sealed class NetworkWorkshopTests : IDisposable
         Assert.Equal(unit.Flavor, card.Definition.Flavor);
         await guest.SubmitAsync(new PlayCard(card.Uid, 0)); await guest.RefreshViewAsync();
         var deployed = Assert.Single(guest.CurrentView!.SelfLine);
-        // 印刷值 2/3：效果没跑（跑了会是 4/5）。这是上面那段缺口的**判据**，不是期望值。
-        Assert.Equal(2, deployed.EffectiveAttack); Assert.Equal(3, deployed.EffectiveDefense);
+        // 显式 program 与文本转 program 都在外部服务端真实执行：部署 +2+2 → 4/5。
+        Assert.Equal(4, deployed.EffectiveAttack); Assert.Equal(5, deployed.EffectiveDefense);
         // 同步不再改写本地卡包库：客人手里始终只有自己装的那一个包。
         Assert.Single(guestSession.Roots);
     }
@@ -254,8 +243,12 @@ public sealed class NetworkWorkshopTests : IDisposable
     /// （生成的 csx 依赖宿主程序集），修好生成器后两条一起转绿。
     /// </para>
     /// </summary>
+    /// <summary>
+    /// 文本词条在内嵌服务端（Android 房主、单机开房）过去因宿主 csx 编译失败而拒绝开局；
+    /// 2026-12-10 起文本图转成引擎原生 program，开局成功且部署 +2+2 真实生效。
+    /// </summary>
     [Fact]
-    public async Task AuthoredKeywordEffectMakesTheInProcessServerRefuseToStartTheMatch()
+    public async Task AuthoredTextKeywordStartsTheInProcessServerAndExecutesOnDeployment()
     {
         var library = new DiyWorkshopLibrary(Path.Combine(_root, "words2.json"));
         var keyword = new DiyKeywordDraft { Name = "内嵌成长", EffectText = "部署：获得 +2+2。" };
@@ -269,9 +262,14 @@ public sealed class NetworkWorkshopTests : IDisposable
         await using var guest = await RemoteMatchFeed.ConnectAsync("127.0.0.1", server.Port, seat: 1);
         host.ConfigurePackTransfer(session, deck); guest.ConfigurePackTransfer(session, deck); server.Configure(host);
         await Admit(server, host, 0, deck); await Admit(server, guest, 1, deck);
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => host.StartMatchAsync());
-        Assert.Contains("csx", error.Message);
-        Assert.Contains("编译失败", error.Message);
+        Assert.True(await host.StartMatchAsync());
+        Assert.True(await host.MulliganDoneAsync(0)); Assert.True(await guest.MulliganDoneAsync(1));
+        await Until(() => guest.CurrentView?.Phase == "play"); await guest.RefreshViewAsync(); await host.RefreshViewAsync();
+        if (guest.CurrentView!.ActivePlayerSide != "self") { await host.SubmitAsync(new EndTurn()); await guest.RefreshViewAsync(); }
+        var card = guest.CurrentView!.SelfHand.First();
+        await guest.SubmitAsync(new PlayCard(card.Uid, 0)); await guest.RefreshViewAsync();
+        var deployed = Assert.Single(guest.CurrentView!.SelfLine);
+        Assert.Equal(4, deployed.EffectiveAttack); Assert.Equal(5, deployed.EffectiveDefense);
     }
 
     [Fact]

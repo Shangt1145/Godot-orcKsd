@@ -63,6 +63,10 @@ public sealed class ServerLauncher : IAsyncDisposable
             var reply = await manager.SpawnAsync(new SpawnRequest {
                 InstanceId = id, PackDirectories = packsDirectories, SandboxRoot = sandboxDirectory,
                 Port = port,
+                // issue #6：外部 Orc.Server 编译 DIY 生成的 csx 时要引用宿主门面（DesktopNativeRuntime）。
+                // 引擎在启动期 Assembly.LoadFrom 这些路径并写入求值器白名单；只传存在的，
+                // 缺了就保持“不声明”语义（引擎 fail-fast，不会静默降级成半截可用）。
+                ScriptAssemblies = ResolveScriptAssemblies(),
                 DeckRules = fixedDeckForVerification ? "none" : "strict",
                 RunDir = Path.Combine(sandboxDirectory, "instances", id), StartupTimeout = TimeSpan.FromSeconds(60),
                 Seats = Enumerable.Range(0, 2).Select(n => new SeatSpawn {
@@ -100,6 +104,26 @@ public sealed class ServerLauncher : IAsyncDisposable
     }
     private static IEnumerable<string> ApplicationRoots()
         => new[] { AppContext.BaseDirectory, Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory }.Distinct();
+
+    /// <summary>
+    /// 外部服务端求值器可引用的宿主程序集（issue #6）。
+    /// <para>
+    /// 生成的 DIY csx 以全名调用 <c>Kards.Ui.OrcBridge.DesktopNativeRuntime</c>，
+    /// 外部进程既没有这个程序集、它也不在引擎白名单里 → 编译期就报“名称 Kards 不存在”。
+    /// 引擎新接口把声明的路径在启动期加载进 AppDomain 并写入白名单；这里负责把发布目录里
+    /// 真实存在的 dll 绝对路径交过去。多目录候选去重、只给存在的，避免 fail-fast 误伤缺一不可。
+    /// </para>
+    /// </summary>
+    private static IReadOnlyList<string> ResolveScriptAssemblies()
+    {
+        string[] names = ["Kards.Ui.OrcBridge.dll", "Kards.Ui.Core.dll"];
+        return ApplicationRoots()
+            .SelectMany(root => names.Select(name => Path.Combine(root, name)))
+            .Where(File.Exists)
+            .Select(Path.GetFullPath)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
     private static void EnableBundledRuntime()
     {
         foreach (var root in ApplicationRoots())

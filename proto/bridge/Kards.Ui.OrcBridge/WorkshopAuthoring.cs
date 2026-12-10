@@ -49,12 +49,29 @@ public static class WorkshopAuthoring
                 program = program with { Handlers = program.Handlers.Select(h => h with { Actions = Bind(h.Actions) }).ToArray(), Skills = program.Skills.Select(s => s with { Actions = Bind(s.Actions) }).ToArray() };
                 row["program"] = System.Text.Json.Nodes.JsonNode.Parse(JsonSerializer.Serialize(program));
             }
+            else if (TextProgramFor(k) is { } textProgram)
+            {
+                // 文本词条可安全转 program 时写 program——外部服务端已支持原生注册与触发。
+                // 与 Configure 共用同一份缓存，保证两端语义一致。
+                row["program"] = System.Text.Json.Nodes.JsonNode.Parse(JsonSerializer.Serialize(textProgram));
+            }
             else row["snapshots"] = new System.Text.Json.Nodes.JsonArray(CompileKeyword(k).Select(s => System.Text.Json.Nodes.JsonNode.Parse(PrefabJson.SerializeForDisk(s))).ToArray());
             result.Add(row);
         }
         return result;
     }
     private static IReadOnlyList<DiyPackDraft> _packs=[];
+    // 文本 → program 的转换结果缓存：Configure 与 NetworkVocabulary 必须写同一份，
+    // 否则"宿主注册成 program、联机包却写 snapshots"会造成两端行为不一致。
+    private static readonly Dictionary<(string Id, string Text), KeywordProgram?> TextPrograms = new();
+    private static KeywordProgram? TextProgramFor(DiyKeywordDraft k)
+    {
+        var key = (k.Id, k.EffectText);
+        if (TextPrograms.TryGetValue(key, out var cached)) return cached;
+        var program = TextKeywordProgram.TryCompile(k.Id, k.EffectText);
+        TextPrograms[key] = program;
+        return program;
+    }
     private static IReadOnlyDictionary<string,string> _keywords=new Dictionary<string,string>();
     public static IReadOnlyDictionary<string,string> Errors {get;private set;}=new Dictionary<string,string>();
     public static IReadOnlyList<DiyNationDraft> Nations=>_packs.SelectMany(p=>p.Nations).ToArray();
@@ -105,6 +122,12 @@ public static class WorkshopAuthoring
                 KeywordProgramAction[] Bind(KeywordProgramAction[] actions)=>actions.Select(a=>a with{Key=a.Op is "keyword.grant" or "keyword.remove"?BindKeyword(a.Key):a.Key,Then=Bind(a.Then),Else=Bind(a.Else)}).ToArray();
                 definition=definition with{Handlers=definition.Handlers.Select(h=>h with{Actions=Bind(h.Actions)}).ToArray(),Skills=definition.Skills.Select(s=>s with{Actions=Bind(s.Actions)}).ToArray()};
                 ProgramKeywordComponent.Register(engineId,definition,k.Battle);
+            }
+            else if (TextProgramFor(k) is { } textProgram)
+            {
+                // 文本词条优先走引擎原生 program：外部服务端无需宿主程序集即可触发。
+                // 只在全部 op 可安全映射时才走这条，否则退回 snapshots 旧路径。
+                ProgramKeywordComponent.Register(engineId, textProgram, k.Battle);
             }
             else DeclarativeKeywordComponent.Register(engineId,CompileKeyword(k),k.Battle);
             keywords[k.Id]=engineId;

@@ -171,6 +171,11 @@ public sealed class NetworkWorkshopSession
             var vocabularyPacks = new[] { group.First().PackId, family }.Distinct().ToArray();
             var vocabulary = WorkshopAuthoring.NetworkVocabulary(vocabularyPacks); ReplaceReferences(vocabulary, ids);
             Save(root, "network-vocabulary.json", vocabulary);
+            // v4 联机缺口（2026-12-10 修）：引擎只认 keywords.json 注册词条程序/效果绑定，
+            // 前端此前只写 network-vocabulary.json → 服务端 CardPackKeywordLoader 读不到任何词条，
+            // 卡面/数值在、效果不跑。program 词条原样转写；snapshots 词条转成 keywords.json 的
+            // bindings 需要配 effects-v4 组件（另一条链路），此处不伪造绑定、不静默丢弃诊断。
+            Save(root, "keywords.json", NativeKeywords(vocabulary));
         }
         // A modified package must have a content version that changes with its payload.
         foreach (var group in chosen.GroupBy(Package))
@@ -180,6 +185,32 @@ public sealed class NetworkWorkshopSession
         }
         return new() { Directory = directory, Roots = roots.Values.ToArray(), CardIds = ids };
     }
+    /// <summary>
+    /// 把前端 vocabulary 转成引擎 <c>PackageScanner.ReadKeywords</c> 认的 keywords.json。
+    /// <para>
+    /// 只转 <c>program</c> 词条：它是引擎原生声明，经 <c>CardPackKeywordLoader</c> 注册
+    /// <c>ProgramKeywordComponent</c>，外部服务端无需宿主程序集即可执行。
+    /// <c>snapshots</c> 词条需要配套的 effects-v4 组件与 bindings，不能凭空造绑定——
+    /// 留在 network-vocabulary.json 里供前端展示，服务端不注册，并按"无可注册行为"诊断。
+    /// </para>
+    /// </summary>
+    private static JsonArray NativeKeywords(JsonArray vocabulary)
+    {
+        JsonArray result = [];
+        foreach (var node in vocabulary)
+        {
+            if (node is not JsonObject item || item["program"] is null) continue;
+            result.Add(new JsonObject
+            {
+                ["id"] = item["id"]?.DeepClone(),
+                ["label"] = item["name"]?.DeepClone() ?? item["id"]?.DeepClone(),
+                ["battle"] = item["battle"]?.DeepClone() ?? false,
+                ["program"] = item["program"]!.DeepClone(),
+            });
+        }
+        return result;
+    }
+
     private static string StableGuid(string id) => new Guid(Convert.FromHexString(PackPaths.Key(id)[..32])).ToString();
     private static void CleanupExpired(string sessionRoot)
     {

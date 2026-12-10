@@ -85,8 +85,11 @@
     <ProjectReference Include="$(OrcEngineRoot)/../Orc.Server/Orc.Server.csproj" PrivateAssets="all" />
     <ProjectReference Include="$(OrcEngineRoot)/../Orc.Manager/Orc.Manager.csproj" ReferenceOutputAssembly="false" PrivateAssets="all" />
     <!-- Manager is an executable assembly; explicit runtime reference keeps it in Godot's deps manifest. -->
+    <!-- 引擎自 2026-10-28 起走统一产物槽（Directory.Build.props 的 ArtifactsPath）。
+         旧路径 src/Orc.Manager/bin/... 留下的是那份没清掉的 10-28 dll；继续指它会编出
+         "SpawnRequest 没有 ScriptAssemblies" 这种看似接口不存在的错（实为引用了旧产物）。 -->
     <Reference Include="Orc.Manager">
-      <HintPath>$(OrcEngineRoot)/../Orc.Manager/bin/$(Configuration)/net8.0/Orc.Manager.dll</HintPath>
+      <HintPath>$(OrcEngineRoot)/../../artifacts/slot/bin/Orc.Manager/$(Configuration.ToLowerInvariant())/Orc.Manager.dll</HintPath>
       <Private>true</Private>
     </Reference>
   </ItemGroup>
